@@ -241,3 +241,327 @@ def test_gh_not_available_does_not_crash(full_project_root, evidence_output_dir)
 
     report.auto_save("doc005_gh_not_available", evidence_output_dir)
     assert not report.has_errors, report.summary()
+
+
+# ---------------------------------------------------------------------------
+# Target safety class readiness section
+# ---------------------------------------------------------------------------
+
+_NO_CLASS_YAML = textwrap.dedent("""\
+    metadata:
+      project: TestProject
+    requirements:
+      - id: SYS-001
+        title: System Requirement One
+        description: The system shall do something.
+""")
+
+
+def _summary_with_target(root: Path, target_class: str | None) -> str:
+    with patch("regulatory_tools.summary.generator.generate_traceability_matrix"):
+        with patch("regulatory_tools.summary.generator.get_forge_health", return_value=None):
+            with patch("subprocess.run", side_effect=_fake_subprocess):
+                return generate_project_summary(root, target_class=target_class).read_text()
+
+
+def _row(summary: str, obligation: str) -> str:
+    rows = [line for line in summary.splitlines() if line.startswith(f"| {obligation} |")]
+    assert len(rows) == 1, f"expected one row for {obligation!r} in:\n{summary}"
+    return rows[0]
+
+
+def _class_rows(summary: str) -> list[str]:
+    section = summary.split("## Safety Class Readiness", 1)[1].split("\n---\n", 1)[0]
+    return [
+        line
+        for line in section.splitlines()
+        if line.startswith("| ") and "Obligation" not in line and "---" not in line
+    ]
+
+
+@pytest.mark.requirement("DOC-005")
+def test_no_target_class_omits_readiness_section(full_project_root, evidence_output_dir):
+    report = EvidenceReport(subject="DOC-005: no target class leaves the summary unchanged")
+
+    assert "Safety Class Readiness" not in _summary_with_target(full_project_root, None)
+
+    report.info("section absent without a target", "DOC-005")
+    report.auto_save("doc005_no_target_class", evidence_output_dir)
+    assert not report.has_errors, report.summary()
+
+
+@pytest.mark.requirement("DOC-005")
+def test_target_c_adds_obligations_beyond_target_b(full_project_root, evidence_output_dir):
+    report = EvidenceReport(subject="DOC-005: Class C lists obligations Class B does not")
+
+    class_b = _summary_with_target(full_project_root, "B")
+    class_c = _summary_with_target(full_project_root, "C")
+
+    assert "## Safety Class Readiness: Class B" in class_b
+    assert "## Safety Class Readiness: Class C" in class_c
+    assert "| Detailed design |" not in class_b
+    assert "| Detailed design |" in class_c
+    assert "| Branch coverage measured |" not in class_b
+    assert "| Branch coverage measured |" in class_c
+    assert "| Anomaly log |" in class_b
+    assert "| Anomaly log |" in class_c
+
+    report.info("Class C is a superset with its extra obligations", "DOC-005")
+    report.auto_save("doc005_target_c_vs_b", evidence_output_dir)
+    assert not report.has_errors, report.summary()
+
+
+@pytest.mark.requirement("DOC-005")
+def test_target_class_is_case_insensitive(full_project_root, evidence_output_dir):
+    report = EvidenceReport(subject="DOC-005: lowercase target class is accepted")
+
+    assert "## Safety Class Readiness: Class C" in _summary_with_target(full_project_root, "c")
+
+    report.info("lowercase accepted", "DOC-005")
+    report.auto_save("doc005_target_case_insensitive", evidence_output_dir)
+    assert not report.has_errors, report.summary()
+
+
+@pytest.mark.requirement("DOC-005")
+def test_met_obligations_cite_their_source(full_project_root, evidence_output_dir):
+    report = EvidenceReport(subject="DOC-005: met obligations cite the file or metric")
+
+    (full_project_root / "docs" / "detailed_design.md").write_text("# Detailed design\n")
+    (full_project_root / "coverage.xml").write_text('<coverage branches-valid="10"></coverage>')
+
+    summary = _summary_with_target(full_project_root, "C")
+
+    design = _row(summary, "Detailed design")
+    assert "| MET |" in design and "docs/detailed_design.md" in design
+    branch = _row(summary, "Branch coverage measured")
+    assert "| MET |" in branch and "coverage.xml" in branch and "branches-valid=10" in branch
+    anomaly = _row(summary, "Anomaly log")
+    assert "| MET |" in anomaly and "docs/anomaly_log.yaml" in anomaly
+
+    report.info("met rows cite their source", "DOC-005")
+    report.auto_save("doc005_met_obligations", evidence_output_dir)
+    assert not report.has_errors, report.summary()
+
+
+@pytest.mark.requirement("DOC-005")
+def test_missing_files_are_unmet(full_project_root, evidence_output_dir):
+    report = EvidenceReport(subject="DOC-005: missing files give UNMET naming the file")
+
+    (full_project_root / "docs" / "anomaly_log.yaml").unlink()
+
+    summary = _summary_with_target(full_project_root, "C")
+
+    design = _row(summary, "Detailed design")
+    assert "| UNMET |" in design and "docs/detailed_design.md not found" in design
+    branch = _row(summary, "Branch coverage measured")
+    assert "| UNMET |" in branch and "coverage.xml not found" in branch
+    anomaly = _row(summary, "Anomaly log")
+    assert "| UNMET |" in anomaly and "docs/anomaly_log.yaml not found" in anomaly
+
+    report.info("missing files reported as UNMET", "DOC-005")
+    report.auto_save("doc005_missing_files", evidence_output_dir)
+    assert not report.has_errors, report.summary()
+
+
+@pytest.mark.requirement("DOC-005")
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ('<coverage branches-valid="0"></coverage>', "branches-valid=0"),
+        ("<coverage></coverage>", "branches-valid missing"),
+        ("not xml <", "coverage.xml unreadable"),
+    ],
+)
+def test_unusable_branch_coverage_is_unmet(
+    full_project_root, content, expected, evidence_output_dir
+):
+    report = EvidenceReport(subject="DOC-005: unusable branch coverage gives UNMET")
+
+    (full_project_root / "coverage.xml").write_text(content)
+
+    branch = _row(_summary_with_target(full_project_root, "C"), "Branch coverage measured")
+
+    assert "| UNMET |" in branch
+    assert expected in branch
+
+    report.info(f"reported: {expected}", "DOC-005")
+    report.auto_save("doc005_unusable_branch_coverage", evidence_output_dir)
+    assert not report.has_errors, report.summary()
+
+
+@pytest.mark.requirement("DOC-005")
+def test_undeclared_class_shows_every_obligation_unmet(full_project_root, evidence_output_dir):
+    report = EvidenceReport(subject="DOC-005: no declared class is not clearance")
+
+    (full_project_root / "docs" / "requirements.yaml").write_text(_NO_CLASS_YAML)
+    (full_project_root / "docs" / "detailed_design.md").write_text("# Detailed design\n")
+    (full_project_root / "coverage.xml").write_text('<coverage branches-valid="10"></coverage>')
+
+    summary = _summary_with_target(full_project_root, "C")
+
+    rows = _class_rows(summary)
+    assert rows, summary
+    assert all("| UNMET |" in row for row in rows), rows
+    assert all("no samd_class declared" in row for row in rows), rows
+
+    report.info("every row UNMET even though the files exist", "DOC-005")
+    report.auto_save("doc005_undeclared_class", evidence_output_dir)
+    assert not report.has_errors, report.summary()
+
+
+@pytest.mark.requirement("DOC-005")
+@pytest.mark.parametrize("target", ["D", "tool", "utility", ""])
+def test_unrecognized_target_raises_without_writing(
+    full_project_root, target, evidence_output_dir
+):
+    from regulatory_tools.summary.generator import UnknownTargetClassError
+
+    report = EvidenceReport(subject="DOC-005: unrecognized target class writes nothing")
+
+    with patch("regulatory_tools.summary.generator.generate_traceability_matrix") as matrix:
+        with pytest.raises(UnknownTargetClassError, match="target class"):
+            generate_project_summary(full_project_root, target_class=target)
+
+    matrix.assert_not_called()
+    assert not (full_project_root / "project_summary.md").exists()
+
+    report.info(f"rejected {target!r} before any file changed", "DOC-005")
+    report.auto_save("doc005_unrecognized_target", evidence_output_dir)
+    assert not report.has_errors, report.summary()
+
+
+@pytest.mark.requirement("DOC-005")
+def test_cli_unrecognized_target_exits_nonzero(full_project_root, capsys, evidence_output_dir):
+    from regulatory_tools.summary.__main__ import main
+
+    report = EvidenceReport(subject="DOC-005: CLI exits non-zero on an unrecognized target")
+
+    argv = ["regulatory-summary", str(full_project_root), "--target-class", "D"]
+    with patch("sys.argv", argv):
+        with patch("regulatory_tools.summary.generator.generate_traceability_matrix") as matrix:
+            with pytest.raises(SystemExit) as exc:
+                main()
+
+    assert exc.value.code == 2
+    assert "target class" in capsys.readouterr().err
+    matrix.assert_not_called()
+    assert not (full_project_root / "project_summary.md").exists()
+
+    report.info("exit code 2 and no file written", "DOC-005")
+    report.auto_save("doc005_cli_unrecognized_target", evidence_output_dir)
+    assert not report.has_errors, report.summary()
+
+
+@pytest.mark.requirement("DOC-005")
+def test_cli_passes_target_class_through(full_project_root, evidence_output_dir):
+    from regulatory_tools.summary.__main__ import main
+
+    report = EvidenceReport(subject="DOC-005: CLI forwards --target-class")
+
+    argv = ["regulatory-summary", str(full_project_root), "--target-class", "C"]
+    with patch("sys.argv", argv):
+        with patch("regulatory_tools.summary.generator.generate_traceability_matrix"):
+            with patch("regulatory_tools.summary.generator.get_forge_health", return_value=None):
+                with patch("subprocess.run", side_effect=_fake_subprocess):
+                    main()
+
+    summary = (full_project_root / "project_summary.md").read_text()
+    assert "## Safety Class Readiness: Class C" in summary
+
+    report.info("CLI output includes the section", "DOC-005")
+    report.auto_save("doc005_cli_target_class", evidence_output_dir)
+    assert not report.has_errors, report.summary()
+
+
+_ALL_CATEGORIES_YAML = textwrap.dedent("""\
+    metadata:
+      project: TestProject
+      samd_class: b
+    requirements:
+      - {id: SYS-001, title: T, description: D, category: functional}
+      - {id: SYS-002, title: T, description: D, category: performance, acceptance_criteria: [x]}
+      - {id: SYS-003, title: T, description: D, category: security}
+      - {id: SYS-004, title: T, description: D, category: usability}
+      - {id: SYS-005, title: T, description: D, category: regulatory}
+""")
+
+
+@pytest.mark.requirement("DOC-005")
+def test_requirement_categories_met_when_all_present(full_project_root, evidence_output_dir):
+    report = EvidenceReport(subject="DOC-005: categories MET when every category is present")
+
+    docs = full_project_root / "docs"
+    (docs / "requirements.yaml").write_text(_ALL_CATEGORIES_YAML)
+    (docs / "risk_controls.yaml").write_text(
+        "requirements:\n  - {id: RSK-001, title: T, description: D, category: safety}\n"
+    )
+
+    row = _row(_summary_with_target(full_project_root, "A"), "Requirement categories")
+
+    assert "| MET |" in row and "IEC 62304 §5.2.2" in row
+
+    report.info("categories across files counted together", "DOC-005")
+    report.auto_save("doc005_categories_met", evidence_output_dir)
+    assert not report.has_errors, report.summary()
+
+
+@pytest.mark.requirement("DOC-005")
+def test_requirement_categories_lists_missing(full_project_root, evidence_output_dir):
+    report = EvidenceReport(subject="DOC-005: categories UNMET names what is missing")
+
+    (full_project_root / "docs" / "requirements.yaml").write_text(_ALL_CATEGORIES_YAML)
+
+    row = _row(_summary_with_target(full_project_root, "B"), "Requirement categories")
+
+    assert "| UNMET |" in row
+    assert "missing: safety" in row
+
+    report.info("missing category named", "DOC-005")
+    report.auto_save("doc005_categories_missing", evidence_output_dir)
+    assert not report.has_errors, report.summary()
+
+
+@pytest.mark.requirement("DOC-005")
+def test_uncategorised_requirements_are_unmet(full_project_root, evidence_output_dir):
+    report = EvidenceReport(subject="DOC-005: uncategorised requirements give UNMET")
+
+    row = _row(_summary_with_target(full_project_root, "C"), "Requirement categories")
+
+    assert "| UNMET |" in row
+    assert "1 uncategorised" in row
+
+    report.info("uncategorised count reported", "DOC-005")
+    report.auto_save("doc005_categories_uncategorised", evidence_output_dir)
+    assert not report.has_errors, report.summary()
+
+
+@pytest.mark.requirement("DOC-005")
+def test_empty_requirements_list_is_unmet(full_project_root, evidence_output_dir):
+    report = EvidenceReport(subject="DOC-005: no requirements gives categories UNMET")
+
+    (full_project_root / "docs" / "requirements.yaml").write_text(
+        "metadata:\n  samd_class: b\nrequirements: []\n"
+    )
+
+    row = _row(_summary_with_target(full_project_root, "A"), "Requirement categories")
+
+    assert "| UNMET |" in row and "no requirements found" in row
+
+    report.info("empty requirements reported", "DOC-005")
+    report.auto_save("doc005_categories_no_requirements", evidence_output_dir)
+    assert not report.has_errors, report.summary()
+
+
+@pytest.mark.requirement("DOC-005")
+def test_missing_requirements_file_means_undeclared_class(full_project_root, evidence_output_dir):
+    report = EvidenceReport(subject="DOC-005: no requirements.yaml means no declared class")
+
+    (full_project_root / "docs" / "requirements.yaml").unlink()
+
+    rows = _class_rows(_summary_with_target(full_project_root, "A"))
+
+    assert rows and all("no samd_class declared" in row for row in rows), rows
+
+    report.info("every row UNMET without requirements.yaml", "DOC-005")
+    report.auto_save("doc005_no_requirements_file", evidence_output_dir)
+    assert not report.has_errors, report.summary()

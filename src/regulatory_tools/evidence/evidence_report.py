@@ -4,6 +4,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, List, Optional
 
+# Paths written by save(); the pytest plugin rewrites these if the test then fails (INF-003).
+SAVED_PATHS: list[Path] = []
+
 
 @dataclass
 class EvidenceIssue:
@@ -21,6 +24,7 @@ class EvidenceReport:
     issues: List[EvidenceIssue] = field(default_factory=list)
     requirements: set[str] = field(default_factory=set)
     requirement_provider: Optional[Any] = None
+    expect_rejection: bool = False
 
     def error(self, message: str, requirement_tag: str | None, context: str | None = None):
         if requirement_tag:
@@ -39,6 +43,8 @@ class EvidenceReport:
 
     @property
     def result(self) -> str:
+        if self.expect_rejection:
+            return "PASS" if self.has_errors else "FAIL"
         return "FAIL" if self.has_errors else "PASS"
 
     @property
@@ -72,7 +78,7 @@ class EvidenceReport:
         warnings = [i for i in self.issues if i.level == "WARN"]
         infos = [i for i in self.issues if i.level == "INFO"]
 
-        status = "❌ FAIL" if errors else "✅ PASS"
+        status = "✅ PASS" if self.result == "PASS" else "❌ FAIL"
 
         print(f"\n╔══ Evidence Report: {self.subject} {'═' * max(0, 42 - len(self.subject))}╗")
         print(f"║  Status:   {status}")
@@ -120,6 +126,7 @@ class EvidenceReport:
             "subject": self.subject,
             "timestamp": self.timestamp.isoformat(),
             "result": self.result,
+            "expect_rejection": self.expect_rejection,
             "requirement_tags": sorted(self.requirements),  # 👈 keep this
             "requirements": sorted(self.resolve_requirement_ids()),  # 👈 resolved
             "issues": [
@@ -154,6 +161,7 @@ class EvidenceReport:
             path.write_text(self.to_markdown())
         else:
             raise ValueError(f"Unsupported report format: {path}")
+        SAVED_PATHS.append(path)
 
     def auto_save(self, name: str, root: Path):
         ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")

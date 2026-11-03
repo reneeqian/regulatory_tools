@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "regulatory-tools"
-version = "1.1.0"
+version = "1.2.0"
 description = "Automation-first regulatory tooling for FDA SaMD development"
 requires-python = ">=3.10"
 
@@ -25,6 +25,10 @@ dev = [
 [project.scripts]
 regulatory-summary = "regulatory_tools.summary.__main__:main"
 regulatory-generate-dhf = "regulatory_tools.dhf.__main__:main"
+
+# Named after the module so `-p regulatory_tools.evidence.pytest_plugin` does not register it twice.
+[project.entry-points.pytest11]
+"regulatory_tools.evidence.pytest_plugin" = "regulatory_tools.evidence.pytest_plugin"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

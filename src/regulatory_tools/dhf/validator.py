@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import yaml
+
+from regulatory_tools.dhf.device_profile import load_device_profile, profile_violations
 from regulatory_tools.dhf.requirements_reader import _load_all
 
 
@@ -23,6 +26,7 @@ class DHFValidator:
         violations: list[str] = []
         self._check_files(violations)
         self._check_requirements(violations)
+        self._check_device_profile(violations)
         if violations:
             raise DHFValidationError(violations)
 
@@ -59,6 +63,12 @@ class DHFValidator:
         except Exception as exc:
             violations.append(f"requirements could not be parsed: {exc}")
             return
+
+        for r in reqs:
+            if r.category == "performance" and not any(c.strip() for c in r.acceptance_criteria):
+                violations.append(
+                    f"requirement '{r.id}' has category performance but no acceptance_criteria"
+                )
 
         # Duplicate IDs (can only arise across files now — within-file duplicates are caught by _load_all)
         seen_ids: set[str] = set()
@@ -108,3 +118,17 @@ class DHFValidator:
                         f"requirement '{r.id}' (type={r.type!r}) has no derived_from — "
                         f"every non-user_need requirement must trace to a parent"
                     )
+
+    def _check_device_profile(self, violations: list[str]) -> None:
+        profile_path = self._ctx.data_sources.get("device_profile")
+        if profile_path is None:
+            return
+        if not Path(profile_path).exists():
+            violations.append(f"Missing declared file 'device_profile': {profile_path}")
+            return
+        try:
+            profile = load_device_profile(Path(profile_path))
+        except (yaml.YAMLError, ValueError) as exc:
+            violations.append(f"device_profile could not be parsed: {exc}")
+            return
+        violations.extend(profile_violations(profile))
