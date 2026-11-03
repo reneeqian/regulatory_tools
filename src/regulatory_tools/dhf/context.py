@@ -6,6 +6,7 @@ from typing import Any
 
 import yaml
 
+from regulatory_tools.dhf.device_profile import load_device_profile, profile_placeholders
 from regulatory_tools.dhf.validator import DHFValidationError
 
 _REQUIRED_FIELDS = (
@@ -86,9 +87,13 @@ class DHFContext:
         )
 
     def as_placeholder_dict(self) -> dict[str, str]:
-        return {
+        values = {
             "PROJECT_NAME": self.project_name,
             "RESPONSIBLE_PERSON": self.responsible_person,
             "AUTHOR": self.author,
             "CODE_REPO": ", ".join(self.code_repos),
         }
+        profile_path = self.data_sources.get("device_profile")
+        if profile_path is not None:
+            values.update(profile_placeholders(load_device_profile(Path(profile_path))))
+        return values

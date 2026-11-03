@@ -9,6 +9,14 @@ _VALID_TYPES: frozenset[str] = frozenset(
     {"user_need", "system_requirement", "design_requirement", "risk_control"}
 )
 _DEFAULT_TYPE = "system_requirement"
+VALID_CATEGORIES: tuple[str, ...] = (
+    "functional",
+    "performance",
+    "safety",
+    "security",
+    "usability",
+    "regulatory",
+)
 
 
 @dataclass
@@ -20,6 +28,8 @@ class Requirement:
     tags: list[str] = field(default_factory=list)
     derived_from: list[str] = field(default_factory=list)
     source_file: str = field(default="")
+    category: str | None = None
+    acceptance_criteria: list[str] = field(default_factory=list)
 
 
 class RequirementsReader:
@@ -54,26 +64,34 @@ def _load_file(path: Path) -> list[Requirement]:
     with open(path) as f:
         data = yaml.safe_load(f)
 
-    result: list[Requirement] = []
-    for entry in data.get("requirements", []):
-        req_type = entry.get("type", _DEFAULT_TYPE)
-        if req_type not in _VALID_TYPES:
-            raise ValueError(
-                f"Requirement {entry.get('id')!r} has unknown type {req_type!r}. "
-                f"Valid types: {sorted(_VALID_TYPES)}"
-            )
-        result.append(
-            Requirement(
-                id=entry["id"],
-                type=req_type,
-                title=entry.get("title", ""),
-                description=entry.get("description", ""),
-                tags=entry.get("tags", []),
-                derived_from=entry.get("derived_from", []),
-                source_file=path.stem,
-            )
+    return [_build(entry, path) for entry in data.get("requirements", [])]
+
+
+def _build(entry: dict, path: Path) -> Requirement:
+    req_type = entry.get("type", _DEFAULT_TYPE)
+    if req_type not in _VALID_TYPES:
+        raise ValueError(
+            f"Requirement {entry.get('id')!r} has unknown type {req_type!r}. "
+            f"Valid types: {sorted(_VALID_TYPES)}"
         )
-    return result
+    category = entry.get("category")
+    if category is not None and category not in VALID_CATEGORIES:
+        raise ValueError(
+            f"Requirement {entry.get('id')!r} has unknown category {category!r}. "
+            f"Valid categories: {list(VALID_CATEGORIES)}"
+        )
+    criteria = entry.get("acceptance_criteria") or []
+    return Requirement(
+        id=entry["id"],
+        type=req_type,
+        title=entry.get("title", ""),
+        description=entry.get("description", ""),
+        tags=entry.get("tags", []),
+        derived_from=entry.get("derived_from", []),
+        source_file=path.stem,
+        category=category,
+        acceptance_criteria=[criteria] if isinstance(criteria, str) else list(criteria),
+    )
 
 
 def _load_all(paths: list[Path]) -> tuple[list[Requirement], dict[str, dict]]:
@@ -91,23 +109,6 @@ def _load_all(paths: list[Path]) -> tuple[list[Requirement], dict[str, dict]]:
             if req_id in seen_ids:
                 raise ValueError(f"Duplicate requirement ID across files: {req_id!r}")
             seen_ids.add(req_id)
-
-            req_type = entry.get("type", _DEFAULT_TYPE)
-            if req_type not in _VALID_TYPES:
-                raise ValueError(
-                    f"Requirement {req_id!r} has unknown type {req_type!r}. "
-                    f"Valid types: {sorted(_VALID_TYPES)}"
-                )
-            all_reqs.append(
-                Requirement(
-                    id=req_id,
-                    type=req_type,
-                    title=entry.get("title", ""),
-                    description=entry.get("description", ""),
-                    tags=entry.get("tags", []),
-                    derived_from=entry.get("derived_from", []),
-                    source_file=path.stem,
-                )
-            )
+            all_reqs.append(_build(entry, path))
 
     return all_reqs, file_metadata

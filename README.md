@@ -24,6 +24,25 @@ This runs pytest + coverage, validates requirement traceability, generates `docs
 
 Tests link to requirements with `@pytest.mark.requirement("DOMAIN-NNN")` and write structured JSON evidence via `EvidenceReport`. See `docs/Requirements_Convention.md` for the domain prefix table.
 
+### Negative tests
+
+A test that checks bad input is rejected should declare it, so a correct rejection is recorded as PASS rather than FAIL:
+
+```python
+report = EvidenceReport(subject="DAT-001 patient ID required", expect_rejection=True)
+report.issues.extend(contract.issues)
+assert report.has_errors
+report.auto_save("DAT001_patient_id_missing", evidence_output_dir)
+```
+
+Assert before saving. A pytest plugin, registered automatically on install, also rewrites any artifact saved during a test that then fails to `FAIL`, with an ERROR naming the test. Reinstall (`pip install -e .`) after upgrading so the plugin's entry point is registered.
+
+### Design inputs
+
+Requirement entries may carry an optional `category` (`functional`, `performance`, `safety`, `security`, `usability`, `regulatory`) and `acceptance_criteria` (a string or list). The DHF validator rejects an unknown category and any `performance` requirement without acceptance criteria.
+
+Device-level inputs live in an optional `docs/device_profile.yaml`, declared in `dhf_context.yaml` as `data_sources.device_profile`. It needs `device_name`, `device_description`, `intended_use`, `indications_for_use`, `contraindications`, `patient_population`, `clinician_type`, `clinical_domain` and `operating_environment`, and may list `applicable_standards` and `predicates` (each with a `k_number` such as `K123456`). Its values fill the intended-use placeholders in the DHF templates.
+
 ---
 
 ## Project Status Summary
@@ -37,6 +56,8 @@ python -m regulatory_tools.summary <project_root>
 ```
 
 Writes `<project_root>/project_summary.md` (git-ignored by convention). The command regenerates `docs/traceability_matrix.md` first so all stats are current.
+
+Add `--target-class A|B|C` to append a **Safety Class Readiness** section listing each obligation of that IEC 62304 class as MET or UNMET with the file or metric behind it. A package with no declared `samd_class` shows every obligation as UNMET. Branch coverage is workspace policy rather than an IEC 62304 clause, and the obligation table is the `_OBLIGATIONS` constant in `summary/generator.py`.
 
 **Output sections:**
 
@@ -82,17 +103,16 @@ The script is idempotent — safe to re-run. The one manual step is committing `
 Latest report: see the [Actions tab](../../actions) or the job summary on any PR's Checks tab.
 
 <!-- forge-health-start -->
-*Last run: 2026-06-08*
+*Last run: 2026-11-03*
 
-**Grade: B** (score: 0.84)
+**Grade: C** (score: 0.71)
 
 | Collector | Score |
 |-----------|-------|
-| Test Metrics | 0.89 |
+| Test Metrics | 0.92 |
 | Complexity | 0.66 |
-| Dependency Health | 0.70 |
+| Dependency Health | 0.00 |
 | Requirements Coverage | 1.00 |
-| Static Analysis | 0.94 |
-| Type Coverage | 0.95 |
-| Dead Code | 1.00 |
+| Static Analysis | 0.99 |
+| Type Coverage | 1.00 |
 <!-- forge-health-end -->

@@ -5,22 +5,41 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import xml.etree.ElementTree as ET
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 import yaml
 
+from regulatory_tools.dhf.requirements_reader import VALID_CATEGORIES
 from regulatory_tools.quality.forge_integration import forge_health_as_dict, get_forge_health
 from regulatory_tools.traceability.pipeline import generate_traceability_matrix
 
 _MISSING = "_File not found — section unavailable._"
 _COMMIT_COUNT = 4
 
+SAFETY_CLASSES = ("A", "B", "C")
+_ANOMALY_LOG = "docs/anomaly_log.yaml"
+_SOUP_FILE = "docs/soup.yaml"
+_ARCHITECTURE_DOC = "docs/architecture.md"
+_DETAILED_DESIGN_DOC = "docs/detailed_design.md"
+_COVERAGE_XML = "coverage.xml"
+# User needs sit above software requirements, so §5.2.2 categories do not apply to them.
+_REQUIREMENT_FILES = ("requirements.yaml", "design.yaml", "risk_controls.yaml")
+
+
+class UnknownTargetClassError(ValueError):
+    """Raised when a target safety class is not one of SAFETY_CLASSES."""
+
 
 def generate_project_summary(
     project_root: Path,
     output_path: Path | None = None,
+    target_class: str | None = None,
 ) -> Path:
+    target = _normalize_target_class(target_class)
     generate_traceability_matrix(project_root)
 
     sections = [
@@ -35,6 +54,8 @@ def generate_project_summary(
         _section_hazards(project_root),
         _section_anomalies(project_root),
     ]
+    if target is not None:
+        sections.append(_section_class_readiness(project_root, target))
 
     if output_path is None:
         output_path = project_root / "project_summary.md"
@@ -286,3 +307,105 @@ def _section_anomalies(project_root: Path) -> str:
     ]
     table = "| ID | Title | Status | Priority |\n|---|---|---|---|\n" + "\n".join(rows)
     return f"## Anomalies\n\n{table}"
+
+
+# ---------------------------------------------------------------------------
+# Safety class readiness
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Obligation:
+    name: str
+    clause: str
+    minimum_class: str
+    check: Callable[[Path], tuple[bool, str]]
+
+
+def _file_present(rel_path: str) -> Callable[[Path], tuple[bool, str]]:
+    def check(project_root: Path) -> tuple[bool, str]:
+        if (project_root / rel_path).exists():
+            return True, rel_path
+        return False, f"{rel_path} not found"
+
+    return check
+
+
+def _branch_coverage_measured(project_root: Path) -> tuple[bool, str]:
+    path = project_root / _COVERAGE_XML
+    if not path.exists():
+        return False, f"{_COVERAGE_XML} not found"
+    try:
+        branches = ET.parse(path).getroot().get("branches-valid")
+    except ET.ParseError:
+        return False, f"{_COVERAGE_XML} unreadable"
+    if branches is None:
+        return False, f"{_COVERAGE_XML}: branches-valid missing"
+    return int(branches) > 0, f"{_COVERAGE_XML}: branches-valid={branches}"
+
+
+def _requirement_categories(project_root: Path) -> tuple[bool, str]:
+    entries: list[dict] = []
+    for fname in _REQUIREMENT_FILES:
+        f = project_root / "docs" / fname
+        if f.exists():
+            entries.extend((yaml.safe_load(f.read_text()) or {}).get("requirements", []))
+    if not entries:
+        return False, "no requirements found"
+    present = {e.get("category") for e in entries}
+    missing = [c for c in VALID_CATEGORIES if c not in present]
+    uncategorised = sum(1 for e in entries if not e.get("category"))
+    notes = []
+    if missing:
+        notes.append(f"missing: {', '.join(missing)}")
+    if uncategorised:
+        notes.append(f"{uncategorised} uncategorised")
+    return not notes, "; ".join(notes) or "all categories present"
+
+
+# Clause numbers are IEC 62304:2006+A1:2015. Branch coverage is workspace policy, not a clause.
+_OBLIGATIONS = (
+    _Obligation("Anomaly log", "IEC 62304 §9", "A", _file_present(_ANOMALY_LOG)),
+    _Obligation("SOUP list", "IEC 62304 §8.1.2", "A", _file_present(_SOUP_FILE)),
+    _Obligation("Requirement categories", "IEC 62304 §5.2.2", "A", _requirement_categories),
+    _Obligation("Software architecture", "IEC 62304 §5.3", "B", _file_present(_ARCHITECTURE_DOC)),
+    _Obligation("Detailed design", "IEC 62304 §5.4.2", "C", _file_present(_DETAILED_DESIGN_DOC)),
+    _Obligation("Branch coverage measured", "Internal policy", "C", _branch_coverage_measured),
+)
+
+
+def _normalize_target_class(target_class: str | None) -> str | None:
+    if target_class is None:
+        return None
+    target = target_class.strip().upper()
+    if target not in SAFETY_CLASSES:
+        raise UnknownTargetClassError(
+            f"unrecognized target class {target_class!r}; expected one of {', '.join(SAFETY_CLASSES)}"
+        )
+    return target
+
+
+def _declared_class(project_root: Path) -> str:
+    req_file = project_root / "docs" / "requirements.yaml"
+    if not req_file.exists():
+        return ""
+    data = yaml.safe_load(req_file.read_text()) or {}
+    return str((data.get("metadata") or {}).get("samd_class") or "").strip()
+
+
+def _section_class_readiness(project_root: Path, target: str) -> str:
+    declared = _declared_class(project_root)
+    rows = []
+    for ob in _OBLIGATIONS:
+        if SAFETY_CLASSES.index(ob.minimum_class) > SAFETY_CLASSES.index(target):
+            continue
+        if declared:
+            met, source = ob.check(project_root)
+        else:
+            met, source = False, "no samd_class declared"
+        rows.append(f"| {ob.name} | {ob.clause} | {'MET' if met else 'UNMET'} | {source} |")
+    table = "| Obligation | Clause | Status | Source |\n|---|---|---|---|\n" + "\n".join(rows)
+    return (
+        f"## Safety Class Readiness: Class {target}\n\n"
+        f"**Declared class:** {declared or '—'}\n\n{table}"
+    )

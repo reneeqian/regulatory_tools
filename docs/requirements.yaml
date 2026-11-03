@@ -93,14 +93,21 @@ requirements:
       current state of a project, including forge health metrics, traceability coverage
       statistics, user needs, requirements by domain, SOUP inventory, hazard summary,
       open anomalies, recent commits, and open GitHub issues with hyperlinks,
-      from the project's docs/ folder and git/GitHub metadata.
+      from the project's docs/ folder and git/GitHub metadata. When given a target
+      IEC 62304 class, it shall add a section listing each obligation of that class
+      as met or unmet, citing the file or metric behind the result. A package with
+      no declared class shall show every obligation as unmet. An unrecognized target
+      class shall exit non-zero without writing the file.
     rationale: >
       Developers returning to a project after time away need a fast orientation snapshot
       without opening every individual regulatory document. A single aggregated summary
-      reduces context-switching overhead.
+      reduces context-switching overhead. The toolkit may move from Class B to C, and an
+      undeclared class must not read as clearance, so the gap needs to be visible and
+      repeatable.
     verification: >
       Integration test verifying all sections appear in generated output for a project
-      root with all docs/ files present.
+      root with all docs/ files present. Tests for targets B and C, unmet obligations,
+      no declared class, and an unrecognized target with nothing written.
 
   # ==============================
   # Infrastructure Requirements
@@ -121,7 +128,14 @@ requirements:
     title: Verification Artifact Persistence
     description: >
       Verification artifacts shall be persisted in a structured
-      machine-readable format suitable for automated processing.
+      machine-readable format suitable for automated processing. A persisted
+      artifact shall not report PASS for a test that subsequently failed.
+    rationale: >
+      Tests can save evidence before their assertions run, so a record could claim
+      an outcome the test later disproved. Objective evidence must match the result.
+    verification: >
+      Test that fails an assertion after auto_save and checks the artifact and
+      matrix show FAIL; passing test still shows PASS.
 
   - id: INF-004
     title: Evidence Artifact Association
@@ -155,13 +169,26 @@ requirements:
       The requirements.yaml schema shall support an optional `type` field
       (user_need | system_requirement | design_requirement | risk_control)
       and an optional `derived_from` field (list of requirement IDs).
-      Entries without `type` shall be treated as system_requirement.
+      Entries without `type` shall be treated as system_requirement. It shall also
+      support an optional `category` field (functional | performance | safety |
+      security | usability | regulatory) and an optional `acceptance_criteria`
+      field (a string or list of strings). An unknown category shall be rejected.
+    rationale: >
+      ISO 13485 §7.3.3 and IEC 62304 §5.2.2 expect design inputs to cover
+      functional, performance, safety, security, usability and regulatory needs.
+      Without a category the tools cannot tell which of these are present, and
+      performance requirements had no place to state their acceptance criteria.
+    verification: >
+      Unit tests: category and acceptance_criteria parsed; absent fields default
+      to none and empty; an unknown category raises ValueError naming the ID.
 
   - id: DHF-002
     title: DHF Placeholder Substitution
     description: >
       The system shall substitute known {{PLACEHOLDER}} values in DHF markdown
-      documents from a project context config, leave unknown placeholders
+      documents from a project context config and, when declared, the device
+      profile (intended use, indications, contraindications, patient population,
+      intended user and operating environment), leave unknown placeholders
       unchanged, and report a list of unfilled placeholder names.
 
   - id: DHF-003
@@ -209,8 +236,14 @@ requirements:
     title: Input Contract Validation
     description: >
       Before any generation, the system shall validate that all input files
-      (requirements.yaml, soup.yaml, dhf_context.yaml, evidence_runs directory)
-      are present, parseable, and schema-correct. It shall raise a typed
+      (requirements.yaml, soup.yaml, dhf_context.yaml, evidence_runs directory,
+      and the device profile when declared) are present, parseable, and
+      schema-correct. Every requirement with category performance shall have
+      non-empty acceptance_criteria. A declared device profile shall have
+      non-empty string values for device_name, device_description, intended_use,
+      indications_for_use, contraindications, patient_population, clinician_type,
+      clinical_domain and operating_environment, and each predicate shall have a
+      k_number of the form K followed by six digits. It shall raise a typed
       DHFValidationError with a structured message identifying every violation
       found. The generator shall not proceed past this step if any check fails.
 
@@ -340,7 +373,15 @@ requirements:
     title: Evidence Classification Support
     description: >
       Evidence artifacts shall support structured severity levels and classification 
-      metadata suitable for risk-based reporting.
+      metadata suitable for risk-based reporting. An artifact for a negative test
+      shall record result PASS when the expected rejection occurs and FAIL when it
+      does not, regardless of the severity of the issues it contains.
+    rationale: >
+      Correct rejections currently appear as FAIL in the traceability matrix
+      (toolkit DAT-001 to DAT-003), which misrepresents V&V results in a submission.
+    verification: >
+      Unit tests: expected rejection gives PASS; missing rejection gives FAIL; a
+      non-negative report containing an ERROR still gives FAIL.
 
   - id: RSK-002
     title: Risk Metadata Preservation
